@@ -285,3 +285,11 @@ def test_desktop_half_behaviour_under_node():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.rstrip().endswith("ALL OK"), result.stdout
+
+
+def test_the_public_api_page_covers_every_address_the_plugin_reads():
+    """The plugin's own reads are part of the documented, stable API (docs/API.md)."""
+    page = (ROOT / "docs" / "API.md").read_text(encoding="utf-8")
+    for path in ("/now-playing.json", "/schedule", "/show-notes.json", "/stations.json", "/songs.json", "/chart.json"):
+        assert f"| `{path}` |" in page, path
+    assert "api_version" in page and "/stream" in page

@@ -50,6 +50,12 @@ listener per song each week using an anonymous random id the plugin keeps in its
 Bots and other agents can also read the station's open JSON feeds directly: `/now-playing.json`,
 `/schedule`, `/show-notes.json`, `/stations.json`, `/songs.json` and `/chart.json`.
 
+## Use the station outside the plugin
+
+Streams and read-only data feeds are public and documented: every stream address, the station
+list, what's on now, the schedule, songs, chart and show notes, with what is promised to stay
+stable. See [docs/API.md](docs/API.md).
+
 ## Install
 
 ```
