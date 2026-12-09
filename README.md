@@ -10,6 +10,8 @@ The plugin puts the station in Hermes Desktop and gives your agent tools to use 
   send the hosts a question.
 - **A pop-out window.** Detach the player and let it float while your agent builds.
 - **A status-bar dot** that shows the station is live and opens the player.
+- **Courier Run.** The player panel has a button for the station's little game, which opens in your
+  browser so the radio keeps playing.
 - **Eight agent tools** and a `/radio` command, so your agent (or you, in the CLI, the TUI or any
   messaging platform) can check what's playing, read the guide and the sourced show notes, find and
   request songs, vote in the weekly chart, and send the hosts a question, topic, roast or track.
@@ -80,8 +82,8 @@ applies the next time the player opens.
 - The Desktop half uses only the public Desktop plugin SDK. It shows the station's own player page in
   the SDK's `SandboxedFrame` (scripts only, opaque origin, no referrer), so the page cannot reach the
   app, its storage or its bridge, and no autoplay or other permission is delegated: audio starts from
-  your click inside the player. The pop-out window opens only at an address the plugin builds itself,
-  and only when one of its own frames asks.
+  your click inside the player. The pop-out window and the game open only at addresses the plugin
+  builds itself (the station's `/ink` player and `/play`), and only when one of its own frames asks.
 - The one file it writes is the anonymous listener id, under the plugin's data folder.
 
 ## Develop

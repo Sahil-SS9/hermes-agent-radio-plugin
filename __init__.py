@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 PLUGIN_NAME = "hermes-agent-radio"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 DEFAULT_STATION = "https://hermesagentradio.com"
 TIMEOUT_S = 8.0
 USER_AGENT = f"{PLUGIN_NAME}/{VERSION} (+https://github.com/Sahil-SS9/hermes-agent-radio-plugin)"
@@ -178,8 +178,12 @@ def _item(item: dict[str, Any] | None) -> str:
     return f"{str(kind).replace('_', ' ')}: {title}"
 
 
-def _host_names(hosts: list[str]) -> str:
-    return ", ".join(h.replace("_", " ").title() for h in hosts) or "the station"
+def _host_names(hosts: list[str], names: dict[str, Any] | None = None) -> str:
+    """The station's own names for its hosts (`host_names` in /schedule, 1.0.2); an older station
+    without them gets the id title-cased, as before."""
+    known = names if isinstance(names, dict) else {}
+    shown = [str(known.get(h) or h.replace("_", " ").title()) for h in hosts]
+    return ", ".join(shown) or "the station"
 
 
 #: Station furniture: the short links between pieces. Real, but not what "up next" should list.
@@ -225,7 +229,7 @@ def guide(base: str | None = None, hours: int = 12) -> str:
         mix = f", {ratio.get('talk', '?')}% talk / {ratio.get('music', '?')}% music" if ratio else ""
         lines.append(
             f"- {marker}-{_clock(block['ends_at'])}: {block.get('name', block.get('programme'))}"
-            f" with {_host_names(block.get('hosts', []))}{mix}"
+            f" with {_host_names(block.get('hosts', []), doc.get('host_names'))}{mix}"
         )
     return "\n".join(lines)
 

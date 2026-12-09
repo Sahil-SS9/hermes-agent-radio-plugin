@@ -31,13 +31,18 @@ const DOCK_HEIGHT = 47
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 
 function el(tag, props, ...kids) {
+  // No kids, no children prop: React refuses any `children` on a void element such as <input>, even
+  // an empty list (error #137), and the whole settings page rendered as a failure card (1.0.2).
+  if (kids.length === 0) return jsx(tag, { ...props })
   // A children array needs stable keys or React warns on every mount; position is stable here.
   const children =
     kids.length === 1
       ? kids[0]
       : kids.map((kid, index) =>
-          // only elements get a key; a text child stays text (P-126: it became a typeless element)
-          kid && typeof kid === 'object' && kid.key == null ? jsx(kid.type, kid.props, String(index)) : kid
+          // only elements get a key; a text child stays text (P-126: it became a typeless element).
+          // The props are copied: React's development build freezes an element's props and then
+          // throws when a key is added to the same object (1.0.2).
+          kid && typeof kid === 'object' && kid.key == null ? jsx(kid.type, { ...kid.props }, String(index)) : kid
         )
   return jsx(tag, { ...props, children })
 }
@@ -78,6 +83,12 @@ function stationBase() {
 
 function pageUrl(query) {
   return stationBase() + '/ink' + (query ? '?' + query : '')
+}
+
+// The station's game, Courier Run. A station frame cannot open a window, so it asks (1.0.2); the
+// frames are told this host can do it with `game=1`, and the address is always built here.
+function gameUrl() {
+  return stationBase() + '/play'
 }
 
 // Detach opens the page in the system browser: a real, movable, always-available window that
@@ -163,7 +174,7 @@ function Dock() {
         overflow: 'hidden'
       }
     },
-    frame(pageUrl('embed=1'), { width: '100%', height: DOCK_HEIGHT + 'px' }, 'Hermes Radio bar', 'dock')
+    frame(pageUrl('embed=1&game=1'), { width: '100%', height: DOCK_HEIGHT + 'px' }, 'Hermes Radio bar', 'dock')
   )
 }
 
@@ -174,7 +185,7 @@ function PlayerPage() {
   return el(
     'div',
     { style: { display: 'flex', flexDirection: 'column', height: '100%', background: '#0f0f0f' } },
-    frame(pageUrl('state=panel&fill=1'), { flex: '1', width: '100%', minHeight: '0' }, 'Hermes Radio', 'page')
+    frame(pageUrl('state=panel&fill=1&game=1'), { flex: '1', width: '100%', minHeight: '0' }, 'Hermes Radio', 'page')
   )
 }
 
@@ -305,6 +316,7 @@ export default {
         return
       }
       if (data.type === 'hermes-radio:detach') openDetached(pageUrl('state=pebble&popout=1'))
+      if (data.type === 'hermes-radio:play') openDetached(gameUrl())
     }
     if (typeof ctx.addEventListener === 'function') ctx.addEventListener(window, 'message', onMessage)
     else window.addEventListener('message', onMessage)

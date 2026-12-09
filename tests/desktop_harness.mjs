@@ -18,7 +18,13 @@ function check(name, ok, detail) {
 
 function load(saved) {
   function SandboxedFrame() {}
-  const jsx = (type, props, key) => ({ type, props: props || {}, key: key ?? null })
+  // As React's development build does: an element's props are frozen, and adding a key to a frozen
+  // props object throws (1.0.2: the status dot failed this way in a development app).
+  const jsx = (type, props, key) => {
+    const p = props || {}
+    if (key != null && Object.isFrozen(p)) throw new Error('key added to frozen props')
+    return { type, props: Object.freeze(p), key: key ?? null }
+  }
   const listeners = []
   const opened = []
   const store = new Map(saved === undefined ? [] : [['stationUrl', saved]])
@@ -111,8 +117,8 @@ function post(env, source, data, origin = 'null') {
   check('no raw <iframe> element', !all.some((n) => n.type === 'iframe'))
   check('no allow/autoplay prop', ![...dock, ...page].some((n) => 'allow' in n.props || 'sandbox' in n.props))
   check('frames only pass SDK props', [...dock, ...page].every((n) => Object.keys(n.props).every((k) => ['src', 'title', 'style', 'ref'].includes(k))))
-  check('dock src is the public bar', dock[0].props.src === DEFAULT + '/ink?embed=1', dock[0].props.src)
-  check('page src is the public panel', page[0].props.src === DEFAULT + '/ink?state=panel&fill=1', page[0].props.src)
+  check('dock src is the public bar', dock[0].props.src === DEFAULT + '/ink?embed=1&game=1', dock[0].props.src)
+  check('page src is the public panel', page[0].props.src === DEFAULT + '/ink?state=panel&fill=1&game=1', page[0].props.src)
   check('frames are titled', [...dock, ...page].every((n) => typeof n.props.title === 'string' && n.props.title))
 }
 
@@ -143,6 +149,15 @@ function post(env, source, data, origin = 'null') {
   )
   post(env, dock.contentWindow, { type: 'hermes-radio:detach' })
   check('detach needs no url in the message', env.opened.length === 2)
+  post(env, dock.contentWindow, { type: 'hermes-radio:play', url: 'https://evil.example/' })
+  check(
+    'our frame opens Courier Run at the address built here',
+    env.opened.length === 3 && env.opened[2][0] === 'openExternal' && env.opened[2][1] === DEFAULT + '/play',
+    JSON.stringify(env.opened)
+  )
+  post(env, stranger, { type: 'hermes-radio:play' }, DEFAULT)
+  check('a frame that is not ours cannot open the game', env.opened.length === 3)
+  env.opened.length = 2
 
   // Unmount: React 19 calls the ref cleanup; the window is no longer trusted afterwards.
   dock.cleanup()
@@ -172,7 +187,7 @@ function post(env, source, data, origin = 'null') {
   for (const [saved, base] of cases) {
     const env = load(saved)
     const src = frames(env, 'radio-dock')[0].props.src
-    check(`station ${JSON.stringify(saved)} -> ${base}`, src === base + '/ink?embed=1', src)
+    check(`station ${JSON.stringify(saved)} -> ${base}`, src === base + '/ink?embed=1&game=1', src)
   }
 }
 
@@ -196,6 +211,23 @@ function post(env, source, data, origin = 'null') {
   check('plain http off this machine is refused and not saved', env.store.get('stationUrl') === 'http://127.0.0.1:8799' && attrs['aria-invalid'] === 'true')
   input.props.onChange({ currentTarget: target('  ') })
   check('an empty field clears the saved address', !env.store.has('stationUrl'))
+}
+
+// 4b. Every surface renders under React's rules: no void element carries children (React #137 took
+//     the whole settings page down in 1.0.1), and nothing re-keys a frozen props object.
+{
+  const env = load()
+  const VOID = new Set(['input', 'img', 'br', 'hr', 'meta', 'link', 'area', 'col', 'embed', 'source', 'track', 'wbr'])
+  const trees = [
+    ...env.registered.filter((r) => typeof r.render === 'function').map((r) => [r.id, r.render()]),
+    ...env.settings.map((s) => ['settings:' + s.id, s.render()])
+  ]
+  for (const [id, tree] of trees) {
+    const nodes = expand(tree, env.SandboxedFrame)
+    const bad = nodes.filter((n) => typeof n.type === 'string' && VOID.has(n.type) && 'children' in n.props)
+    check(`${id}: no void element carries children`, bad.length === 0, bad.map((n) => n.type).join(','))
+  }
+  check('every surface rendered (status dot re-keys its children)', trees.length === 4, String(trees.length))
 }
 
 // 5. The file never touches raw localStorage (the fake window throws if it does) and imports only

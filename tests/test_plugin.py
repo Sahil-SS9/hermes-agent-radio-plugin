@@ -147,7 +147,7 @@ def test_now_playing_reads_the_live_shape(ctx, station):
     assert "You were listening to" not in out  # station furniture is not "up next"
     assert "Listeners: 0" not in out  # a zero count is noise, not news
     assert f"Listen: {station.url}/stream" in out
-    assert station.user_agent.startswith("hermes-agent-radio/1.0.1")
+    assert station.user_agent.startswith("hermes-agent-radio/1.0.2")
 
 
 def test_guide_marks_the_show_on_now_and_names_hosts(ctx):
@@ -156,6 +156,16 @@ def test_guide_marks_the_show_on_now_and_names_hosts(ctx):
     assert lines[0].startswith("Programme guide")
     assert lines[1].startswith("- now-")
     assert "with " in lines[1] and "% talk" in lines[1]
+    # The recorded station (11 Nov) sends no host_names: the ids are title-cased, as before.
+    assert "with Ripley, South Paw" in lines[1]
+
+
+def test_guide_uses_the_stations_own_host_names(ctx, station):
+    """1.0.2: /schedule carries host_names (the station spells south_paw "Sovthpaw")."""
+    station.gets["/schedule"]["host_names"] = {"ripley": "Ripley", "south_paw": "Sovthpaw"}
+    lines = ctx.tools["radio_guide"]["handler"]({"hours": 12}).splitlines()
+    assert "with Ripley, Sovthpaw" in lines[1]
+    assert "South Paw" not in "\n".join(lines)
 
 
 def test_show_notes_list_sources(ctx):
