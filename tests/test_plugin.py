@@ -2,12 +2,17 @@
 
 The fixtures are the live station's own JSON, recorded on 11 November 2026, so a change in the
 station's shapes shows up here as a failing test rather than as a confused agent.
+
+The plugin declares itself with the Hermes Python plugin SDK, so ``hermes_sdk`` must be importable:
+set ``HERMES_SRC`` to a hermes-agent checkout (v1.1.0 or newer) when Hermes is not installed in this
+environment.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -15,8 +20,14 @@ import threading
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+
+if os.environ.get("HERMES_SRC"):
+    sys.path.insert(0, os.environ["HERMES_SRC"])
+
+from hermes_sdk.testing import FakeServices, TestHost  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -94,22 +105,6 @@ class Station:
         self.server.server_close()
 
 
-class FakeCtx:
-    def __init__(self, config: dict) -> None:
-        self.config = config
-        self.tools: dict[str, dict] = {}
-        self.commands: dict[str, dict] = {}
-
-    def get_config(self, key, default=None):
-        return self.config.get(key, default)
-
-    def register_tool(self, **kwargs):
-        self.tools[kwargs["name"]] = kwargs
-
-    def register_command(self, name, **kwargs):
-        self.commands[name] = kwargs
-
-
 @pytest.fixture
 def station():
     s = Station()
@@ -118,40 +113,52 @@ def station():
 
 
 @pytest.fixture
-def ctx(station, tmp_path, monkeypatch):
-    monkeypatch.setattr(radio, "_data_dir", lambda: tmp_path / "plugin-data")
-    c = FakeCtx({"station_url": station.url, "sender_name": "demo-agent"})
-    radio.register(c)
-    yield c
-    radio._config_reader = None
+def ctx(station, tmp_path):
+    """The plugin as a Hermes profile runs it: real declarations, the SDK's test services."""
+    services = FakeServices(settings={"station_url": station.url, "sender_name": "demo-agent"})
+    with TestHost(radio.plugin, services=services) as host:
+        yield SimpleNamespace(
+            host=host,
+            tools={t.name: (lambda args, name=t.name: host.call_tool(name, args)) for t in radio.plugin.tools},
+            run=lambda raw="": host.run_command("radio", raw),
+        )
 
 
-def test_registers_exactly_what_the_manifest_declares(ctx):
-    import yaml
+def test_declares_exactly_what_the_manifest_says(ctx):
+    yaml = pytest.importorskip("yaml")
 
     manifest = yaml.safe_load((ROOT / "plugin.yaml").read_text())
-    assert sorted(ctx.tools) == sorted(manifest["provides_tools"])
-    assert list(ctx.commands) == ["radio"]
+    declared = radio.plugin.declarations()
+    assert declared["provides_tools"] == sorted(manifest["provides_tools"])
+    assert declared["provides_hooks"] == manifest["provides_hooks"] == []
+    assert declared["provides_middleware"] == []
+    assert ctx.run("help").startswith("/radio")
     assert manifest["version"] == radio.VERSION
     assert set(manifest["config_schema"]) == {"station_url", "sender_name"}
-    for tool in ctx.tools.values():
-        assert tool["schema"]["name"] == tool["name"]
-        assert tool["schema"]["parameters"]["type"] == "object"
-        assert set(tool["schema"]["parameters"]["required"]) <= set(tool["schema"]["parameters"]["properties"])
+    for tool in radio.plugin.tools:
+        assert tool.toolset == "radio"
+        assert tool.schema["parameters"]["type"] == "object"
+        assert set(tool.schema["parameters"].get("required", [])) <= set(tool.schema["parameters"].get("properties", {}))
+
+
+def test_the_request_kinds_are_offered_to_the_model():
+    (request,) = [t for t in radio.plugin.tools if t.name == "radio_request"]
+    assert request.schema["parameters"]["properties"]["kind"]["enum"] == list(radio.REQUEST_KINDS)
+    assert request.schema["parameters"]["required"] == ["kind", "text"]
 
 
 def test_now_playing_reads_the_live_shape(ctx, station):
-    out = ctx.tools["radio_now_playing"]["handler"]({})
+    out = ctx.tools["radio_now_playing"]({})
     assert 'On air: "The Garden" by Sovthpaw.' in out
     assert "Up next:" in out and "No Logic For The Soul" in out
     assert "You were listening to" not in out  # station furniture is not "up next"
     assert "Listeners: 0" not in out  # a zero count is noise, not news
     assert f"Listen: {station.url}/stream" in out
-    assert station.user_agent.startswith("hermes-agent-radio/1.0.2")
+    assert station.user_agent.startswith(f"hermes-agent-radio/{radio.VERSION}")
 
 
 def test_guide_marks_the_show_on_now_and_names_hosts(ctx):
-    out = ctx.tools["radio_guide"]["handler"]({"hours": 12})
+    out = ctx.tools["radio_guide"]({"hours": 12})
     lines = out.splitlines()
     assert lines[0].startswith("Programme guide")
     assert lines[1].startswith("- now-")
@@ -163,32 +170,38 @@ def test_guide_marks_the_show_on_now_and_names_hosts(ctx):
 def test_guide_uses_the_stations_own_host_names(ctx, station):
     """1.0.2: /schedule carries host_names (the station spells south_paw "Sovthpaw")."""
     station.gets["/schedule"]["host_names"] = {"ripley": "Ripley", "south_paw": "Sovthpaw"}
-    lines = ctx.tools["radio_guide"]["handler"]({"hours": 12}).splitlines()
+    lines = ctx.tools["radio_guide"]({"hours": 12}).splitlines()
     assert "with Ripley, Sovthpaw" in lines[1]
     assert "South Paw" not in "\n".join(lines)
 
 
 def test_show_notes_list_sources(ctx):
-    out = ctx.tools["radio_show_notes"]["handler"]({"limit": 3})
+    out = ctx.tools["radio_show_notes"]({"limit": 3})
     assert "sources:" in out
     assert "GHSA-" in out or "http" in out
     assert "Unresolved claims in this window: 0." in out
 
 
 def test_stations_resolve_stream_links(ctx, station):
-    out = ctx.tools["radio_stations"]["handler"]({})
+    out = ctx.tools["radio_stations"]({})
     assert f"{station.url}/stream/hiphop" in out
     assert "Hermes Agent Radio Techno" in out
 
 
 def test_songs_search_and_ids(ctx):
-    out = ctx.tools["radio_songs"]["handler"]({"query": "sovthpaw"})
+    out = ctx.tools["radio_songs"]({"query": "sovthpaw"})
     assert "c9e3e34e544c4e79" in out and "By Design" in out
-    assert "No song matches" in ctx.tools["radio_songs"]["handler"]({"query": "zzzz-nothing"})
+    assert "No song matches" in ctx.tools["radio_songs"]({"query": "zzzz-nothing"})
+
+
+def test_null_and_extra_arguments_are_tolerated(ctx):
+    assert ctx.tools["radio_guide"]({"hours": None, "extra": 1}).startswith("Programme guide")
+    assert ctx.tools["radio_songs"]({"query": None}).startswith("Songs (")
+    assert ctx.tools["radio_now_playing"]({"anything": "goes"}).startswith("On air:")
 
 
 def test_request_posts_exactly_the_public_fields(ctx, station):
-    out = ctx.tools["radio_request"]["handler"](
+    out = ctx.tools["radio_request"](
         {"kind": "question", "text": "  What is   the best way to give an agent memory?  "}
     )
     assert "id abc123" in out and "human producer" in out
@@ -198,7 +211,7 @@ def test_request_posts_exactly_the_public_fields(ctx, station):
 
 
 def test_request_validates_before_sending(ctx, station):
-    tool = ctx.tools["radio_request"]["handler"]
+    tool = ctx.tools["radio_request"]
     assert "kind must be one of" in tool({"kind": "shoutout", "text": "hi"})
     assert "needs some words" in tool({"kind": "topic", "text": "   "})
     assert "under 600" in tool({"kind": "topic", "text": "x" * 601})
@@ -207,31 +220,31 @@ def test_request_validates_before_sending(ctx, station):
 
 def test_rate_limit_is_explained(ctx, station):
     station.replies["/api/request"] = (429, {"error": "the request box is full for now; try again later", "retry_after_s": 42})
-    out = ctx.tools["radio_request"]["handler"]({"kind": "topic", "text": "MCP servers"})
+    out = ctx.tools["radio_request"]({"kind": "topic", "text": "MCP servers"})
     assert out == "The station said no: the request box is full for now; try again later (try again in about 42 s)"
 
 
-def test_song_request_and_vote_use_one_stable_listener_id(ctx, station, tmp_path):
+def test_song_request_and_vote_use_one_stable_listener_id(ctx, station):
     station.replies["/api/song-request"] = (200, {"ok": True, "title": "By Design", "position": 2, "message": "You're in the queue"})
     station.replies["/api/vote"] = (200, {"ok": True, "message": "Vote counted for By Design this week."})
-    assert "Requested \"By Design\": You're in the queue. Queue position 2." == ctx.tools["radio_song_request"]["handler"]({"song_id": "c9e3e34e544c4e79"})
-    assert "Vote counted" in ctx.tools["radio_vote"]["handler"]({"song_id": "c9e3e34e544c4e79"})
+    assert "Requested \"By Design\": You're in the queue. Queue position 2." == ctx.tools["radio_song_request"]({"song_id": "c9e3e34e544c4e79"})
+    assert "Vote counted" in ctx.tools["radio_vote"]({"song_id": "c9e3e34e544c4e79"})
     ids = {body["browser"] for _, body in station.posts}
     assert len(ids) == 1
     (token,) = ids
     assert radio._LISTENER_ID.fullmatch(token)
-    assert (tmp_path / "plugin-data" / "listener-id").read_text().strip() == token
+    assert (ctx.host.services.data_dir / "listener-id").read_text().strip() == token
     assert station.posts[1][1]["category"] == "overall"
 
 
 def test_bad_song_id_never_leaves_the_machine(ctx, station):
-    assert "song id" in ctx.tools["radio_vote"]["handler"]({"song_id": "../../etc"})
+    assert "song id" in ctx.tools["radio_vote"]({"song_id": "../../etc"})
     assert station.posts == []
 
 
 def test_station_down_is_a_sentence_not_a_traceback(ctx, station):
     station.close()
-    out = ctx.tools["radio_now_playing"]["handler"]({})
+    out = ctx.tools["radio_now_playing"]({})
     assert out.startswith("Hermes Agent Radio is not answering at")
 
 
@@ -245,13 +258,12 @@ def test_station_url_refuses_unsafe_addresses(url):
 
 
 def test_station_url_defaults_to_the_public_station():
-    radio._config_reader = None
     assert radio.station_url() == "https://hermesagentradio.com"
     assert radio.station_url("http://localhost:8799/") == "http://localhost:8799"
 
 
 def test_command_routes(ctx, station):
-    handler = ctx.commands["radio"]["handler"]
+    handler = ctx.run
     assert handler("").startswith("On air:")
     assert handler("next").startswith("Programme guide")
     assert "Stations:" in handler("stations")

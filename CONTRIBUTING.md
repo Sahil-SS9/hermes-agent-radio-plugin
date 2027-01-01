@@ -15,12 +15,13 @@ For anything larger than a screen of changes, open an issue first so we can say 
 ## The loop
 
 1. Fork the repository and make a branch.
-2. Install the tools: `python -m pip install pytest pyyaml ruff`
+2. Install the tools: `python -m pip install pytest pyyaml pydantic ruff`
 3. Write the test first when you change behaviour: see it fail, then make it pass.
-4. Run both checks before you push:
+4. Run both checks before you push (`HERMES_SRC` points at a hermes-agent checkout, v1.1.0 or newer,
+   for the `hermes_sdk` import):
 
        python -m ruff check .
-       python -m pytest -q tests
+       HERMES_SRC=/path/to/hermes-agent python -m pytest -q tests
 
    The tests use recorded station replies, so they need no network and no account.
 5. Open a pull request. One change per pull request. Say what changed, why, and how you know it works.

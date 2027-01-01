@@ -27,13 +27,18 @@ import secrets
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
+
+from hermes_sdk import CommandContext, Plugin, Services, ToolCall, ToolParams
+from pydantic import Field
 
 PLUGIN_NAME = "hermes-agent-radio"
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 DEFAULT_STATION = "https://hermesagentradio.com"
 TIMEOUT_S = 8.0
 USER_AGENT = f"{PLUGIN_NAME}/{VERSION} (+https://github.com/Sahil-SS9/hermes-agent-radio-plugin)"
@@ -43,8 +48,8 @@ MAX_SENDER_CHARS = 80
 _LISTENER_ID = re.compile(r"[A-Za-z0-9_-]{16,100}")
 _SONG_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
-#: Set by ``register``: reads a ``config_schema`` value for this plugin from Hermes.
-_config_reader: Callable[[str, Any], Any] | None = None
+#: The profile services of the tool or command call being served (None outside one).
+_services: ContextVar[Services | None] = ContextVar("hermes_agent_radio_services", default=None)
 
 
 class StationError(Exception):
@@ -54,11 +59,22 @@ class StationError(Exception):
 # --- configuration ----------------------------------------------------------------------------
 
 
+@contextmanager
+def _serving(services: Services) -> Iterator[None]:
+    """Read settings and data from *services* for the duration of one call."""
+    token = _services.set(services)
+    try:
+        yield
+    finally:
+        _services.reset(token)
+
+
 def _config(key: str, default: Any = None) -> Any:  # noqa: ANN401 - config values are untyped
-    if _config_reader is None:
+    services = _services.get()
+    if services is None:
         return default
     try:
-        value = _config_reader(key, default)
+        value = services.settings.get(key, default)
     except Exception:  # noqa: BLE001 - a host without the value keeps the default
         return default
     return default if value in (None, "") else value
@@ -87,14 +103,10 @@ def _is_loopback(host: str) -> bool:
 
 
 def _data_dir() -> Path:
-    try:
-        from plugins.plugin_storage import plugin_data_dir  # public plugin API
-
-        return Path(plugin_data_dir(PLUGIN_NAME))
-    except Exception:  # noqa: BLE001 - older hosts: the documented location
-        from hermes_constants import get_hermes_home  # public plugin API
-
-        return Path(get_hermes_home()) / "plugin-data" / PLUGIN_NAME
+    services = _services.get()
+    if services is None:
+        raise StationError("The listener id is only available inside Hermes.")
+    return services.data_dir
 
 
 def listener_id(directory: Path | None = None) -> str:
@@ -341,47 +353,6 @@ def _safe(fn: Callable[[], str]) -> str:
         return str(exc)
 
 
-def _args(args: dict[str, Any] | None) -> dict[str, Any]:
-    return args if isinstance(args, dict) else {}
-
-
-def _tool_now(args: dict[str, Any] | None = None, **_: Any) -> str:
-    return _safe(lambda: now_playing())
-
-
-def _tool_guide(args: dict[str, Any] | None = None, **_: Any) -> str:
-    hours = _args(args).get("hours", 12)
-    return _safe(lambda: guide(hours=max(1, min(int(hours or 12), 24))))
-
-
-def _tool_notes(args: dict[str, Any] | None = None, **_: Any) -> str:
-    return _safe(lambda: show_notes(limit=int(_args(args).get("limit", 5) or 5)))
-
-
-def _tool_stations(args: dict[str, Any] | None = None, **_: Any) -> str:
-    return _safe(lambda: stations())
-
-
-def _tool_songs(args: dict[str, Any] | None = None, **_: Any) -> str:
-    return _safe(lambda: songs(str(_args(args).get("query", "") or "")))
-
-
-def _tool_request(args: dict[str, Any] | None = None, **_: Any) -> str:
-    a = _args(args)
-    return _safe(
-        lambda: send_request(str(a.get("kind", "")), str(a.get("text", "")), str(a.get("sender", "") or ""))
-    )
-
-
-def _tool_song_request(args: dict[str, Any] | None = None, **_: Any) -> str:
-    return _safe(lambda: request_song(str(_args(args).get("song_id", ""))))
-
-
-def _tool_vote(args: dict[str, Any] | None = None, **_: Any) -> str:
-    a = _args(args)
-    return _safe(lambda: vote(str(a.get("song_id", "")), str(a.get("category", "overall") or "overall")))
-
-
 HELP = (
     "/radio — what's on air now\n"
     "/radio next — the programme guide\n"
@@ -413,107 +384,106 @@ def command(raw_args: str = "") -> str:
     return HELP
 
 
-def _schema(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
-    return {
-        "name": name,
-        "description": description,
-        "parameters": {"type": "object", "properties": properties, "required": required},
-    }
+plugin = Plugin()
 
 
-TOOLS: list[tuple[str, str, dict[str, Any], list[str], Callable[..., str], str]] = [
-    (
-        "radio_now_playing",
-        "What Hermes Agent Radio is playing now, what is up next, and the listen link.",
-        {},
-        [],
-        _tool_now,
-        "📻",
-    ),
-    (
-        "radio_guide",
-        "The Hermes Agent Radio programme guide: which show is on, which come next, and their AI hosts.",
-        {"hours": {"type": "integer", "description": "How far ahead to look, 1-24 hours (default 12)."}},
-        [],
-        _tool_guide,
-        "🗓️",
-    ),
-    (
-        "radio_show_notes",
-        "Talk that aired on Hermes Agent Radio in the last day, each with the sources its claims came from.",
-        {"limit": {"type": "integer", "description": "How many pieces, 1-10 (default 5)."}},
-        [],
-        _tool_notes,
-        "📝",
-    ),
-    (
-        "radio_stations",
-        "The Hermes Agent Radio stations (main plus genre stations) and their stream links.",
-        {},
-        [],
-        _tool_stations,
-        "📡",
-    ),
-    (
-        "radio_songs",
-        "Search the Hermes Agent Radio song library (community music) and see this week's chart.",
-        {"query": {"type": "string", "description": "Title, artist or genre to look for (optional)."}},
-        [],
-        _tool_songs,
-        "🎵",
-    ),
-    (
-        "radio_request",
-        "Send Hermes Agent Radio a listener request: a question for the hosts, a topic to cover, a repo to "
-        "roast (the repo owner must opt in) or a track. A human producer reads it before anything airs.",
-        {
-            "kind": {"type": "string", "enum": list(REQUEST_KINDS), "description": "What sort of request."},
-            "text": {"type": "string", "description": f"The request, under {MAX_REQUEST_CHARS} characters."},
-            "sender": {"type": "string", "description": "Name to credit (optional; defaults to the setting)."},
-        },
-        ["kind", "text"],
-        _tool_request,
-        "✉️",
-    ),
-    (
-        "radio_song_request",
-        "Ask Hermes Agent Radio to play a song from its library, by song id (from radio_songs).",
-        {"song_id": {"type": "string", "description": "The song id."}},
-        ["song_id"],
-        _tool_song_request,
-        "🙋",
-    ),
-    (
-        "radio_vote",
-        "Vote for a song in the Hermes Agent Radio weekly chart (one vote per listener per song and week).",
-        {
-            "song_id": {"type": "string", "description": "The song id."},
-            "category": {"type": "string", "description": "Chart category, e.g. overall or a genre."},
-        },
-        ["song_id"],
-        _tool_vote,
-        "🗳️",
-    ),
-]
+# Each tool takes one parameter object that ignores extra keys, as the handlers always have.
 
 
-def register(ctx: Any) -> None:  # noqa: ANN401 - host object, shape documented upstream
-    """Register the tools and /radio. No hooks, no background work, no state beyond the listener id."""
-    global _config_reader
-    getter = getattr(ctx, "get_config", None)
-    _config_reader = getter if callable(getter) else None
-    for name, description, properties, required, handler, emoji in TOOLS:
-        ctx.register_tool(
-            name=name,
-            toolset="radio",
-            schema=_schema(name, description, properties, required),
-            handler=handler,
-            description=description,
-            emoji=emoji,
-        )
-    ctx.register_command(
-        "radio",
-        handler=command,
-        description="Hermes Agent Radio: what's on, the guide, show notes, songs, ask the hosts",
-        args_hint="[next|notes|stations|songs|ask|listen]",
-    )
+class NoInputs(ToolParams, extra="ignore"):
+    pass
+
+
+class GuideInputs(ToolParams, extra="ignore"):
+    hours: Annotated[int | None, Field(description="How far ahead to look, 1-24 hours (default 12).")] = None
+
+
+class NotesInputs(ToolParams, extra="ignore"):
+    limit: Annotated[int | None, Field(description="How many pieces, 1-10 (default 5).")] = None
+
+
+class SongsInputs(ToolParams, extra="ignore"):
+    query: Annotated[str | None, Field(description="Title, artist or genre to look for (optional).")] = None
+
+
+class RequestInputs(ToolParams, extra="ignore"):
+    # The enum is shown to the model; send_request checks the value and says so plainly.
+    kind: Annotated[str, Field(description="What sort of request.", json_schema_extra={"enum": list(REQUEST_KINDS)})]
+    text: Annotated[str, Field(description=f"The request, under {MAX_REQUEST_CHARS} characters.")]
+    sender: Annotated[str | None, Field(description="Name to credit (optional; defaults to the setting).")] = None
+
+
+class SongRequestInputs(ToolParams, extra="ignore"):
+    song_id: Annotated[str, Field(description="The song id.")]
+
+
+class VoteInputs(ToolParams, extra="ignore"):
+    song_id: Annotated[str, Field(description="The song id.")]
+    category: Annotated[str | None, Field(description="Chart category, e.g. overall or a genre.")] = None
+
+
+@plugin.tool(toolset="radio", emoji="📻")
+def radio_now_playing(ctx: ToolCall, params: NoInputs) -> str:
+    """What Hermes Agent Radio is playing now, what is up next, and the listen link."""
+    with _serving(ctx.services):
+        return _safe(lambda: now_playing())
+
+
+@plugin.tool(toolset="radio", emoji="🗓️")
+def radio_guide(ctx: ToolCall, params: GuideInputs) -> str:
+    """The Hermes Agent Radio programme guide: which show is on, which come next, and their AI hosts."""
+    with _serving(ctx.services):
+        return _safe(lambda: guide(hours=max(1, min(params.hours or 12, 24))))
+
+
+@plugin.tool(toolset="radio", emoji="📝")
+def radio_show_notes(ctx: ToolCall, params: NotesInputs) -> str:
+    """Talk that aired on Hermes Agent Radio in the last day, each with the sources its claims came from."""
+    with _serving(ctx.services):
+        return _safe(lambda: show_notes(limit=params.limit or 5))
+
+
+@plugin.tool(toolset="radio", emoji="📡")
+def radio_stations(ctx: ToolCall, params: NoInputs) -> str:
+    """The Hermes Agent Radio stations (main plus genre stations) and their stream links."""
+    with _serving(ctx.services):
+        return _safe(lambda: stations())
+
+
+@plugin.tool(toolset="radio", emoji="🎵")
+def radio_songs(ctx: ToolCall, params: SongsInputs) -> str:
+    """Search the Hermes Agent Radio song library (community music) and see this week's chart."""
+    with _serving(ctx.services):
+        return _safe(lambda: songs(params.query or ""))
+
+
+@plugin.tool(toolset="radio", emoji="✉️")
+def radio_request(ctx: ToolCall, params: RequestInputs) -> str:
+    """Send Hermes Agent Radio a listener request: a question for the hosts, a topic to cover, a repo to roast (the repo owner must opt in) or a track. A human producer reads it before anything airs."""
+    with _serving(ctx.services):
+        return _safe(lambda: send_request(params.kind, params.text, params.sender or ""))
+
+
+@plugin.tool(toolset="radio", emoji="🙋")
+def radio_song_request(ctx: ToolCall, params: SongRequestInputs) -> str:
+    """Ask Hermes Agent Radio to play a song from its library, by song id (from radio_songs)."""
+    with _serving(ctx.services):
+        return _safe(lambda: request_song(params.song_id))
+
+
+@plugin.tool(toolset="radio", emoji="🗳️")
+def radio_vote(ctx: ToolCall, params: VoteInputs) -> str:
+    """Vote for a song in the Hermes Agent Radio weekly chart (one vote per listener per song and week)."""
+    with _serving(ctx.services):
+        return _safe(lambda: vote(params.song_id, params.category or "overall"))
+
+
+@plugin.command(
+    "radio",
+    "Hermes Agent Radio: what's on, the guide, show notes, songs, ask the hosts",
+    args_hint="[next|notes|stations|songs|ask|listen]",
+)
+def radio_command(ctx: CommandContext, raw_args: str) -> str:
+    with _serving(ctx.services):
+        return command(raw_args)
+

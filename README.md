@@ -62,7 +62,7 @@ stable. See [docs/API.md](docs/API.md).
 hermes plugins install Sahil-SS9/hermes-agent-radio-plugin --enable
 ```
 
-Restart Hermes Desktop once and the player appears under the composer. Needs Hermes Agent 0.23.0 or newer.
+Restart Hermes Desktop once and the player appears under the composer. Needs Hermes Agent 1.1.0 or newer.
 
 > **Public station: [hermesagentradio.com](https://hermesagentradio.com), on air 24/7.** The tools
 > and the player use it out of the box, with nothing to sign up for. If the station can't be
@@ -95,11 +95,13 @@ applies the next time the player opens.
 ## Develop
 
 ```
-python -m pip install pytest pyyaml ruff
+python -m pip install pytest pyyaml pydantic ruff
 python -m ruff check .
-python -m pytest -q tests
+HERMES_SRC=/path/to/hermes-agent python -m pytest -q tests
 ```
 
+The plugin uses the Hermes Python plugin SDK, so the tests need `hermes_sdk`: point `HERMES_SRC` at a
+hermes-agent checkout (v1.1.0 or newer), or run them with a Python that already has Hermes installed.
 The tests run real HTTP against a stand-in station built from the live station's recorded replies, so a
 change in the station's shapes fails a test instead of confusing an agent.
 

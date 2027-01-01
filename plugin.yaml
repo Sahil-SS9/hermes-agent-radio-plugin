@@ -1,20 +1,20 @@
 name: hermes-agent-radio
-version: 1.0.2
+version: 1.1.0
 manifest_version: 2
 description: "Hermes Agent Radio inside Hermes: a 24/7 station about Hermes Agent and open-source agents, written, fact-checked and voiced by agents. Desktop gets a player bar under the composer, a full player page, a status-bar dot and a detachable pop-out window; your agent gets tools to see what's on, read the guide and sourced show notes, browse songs, and send requests, song requests and votes."
 author: Sahil Saghir
 license: MIT
 homepage: https://github.com/Sahil-SS9/hermes-agent-radio-plugin
-requires_hermes: ">=0.23.0"
+requires_hermes: ">=1.1.0"
 tags: [radio, audio, music, news, desktop, community]
 provides_tools:
-  - radio_now_playing
   - radio_guide
-  - radio_show_notes
-  - radio_stations
-  - radio_songs
+  - radio_now_playing
   - radio_request
+  - radio_show_notes
   - radio_song_request
+  - radio_songs
+  - radio_stations
   - radio_vote
 provides_hooks: []
 requires_env: []
