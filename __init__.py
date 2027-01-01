@@ -387,7 +387,12 @@ def command(raw_args: str = "") -> str:
 plugin = Plugin()
 
 
-# Each tool takes one parameter object that ignores extra keys, as the handlers always have.
+# Each tool takes one parameter object that ignores extra keys, as the handlers always have. Values arrive
+# as the model sent them and the handlers convert them; the schema type is what the model is shown.
+
+
+def _shown_as(kind: str, description: str, **extra: Any) -> Any:
+    return Field(description=description, json_schema_extra={"type": kind, **extra})
 
 
 class NoInputs(ToolParams, extra="ignore"):
@@ -395,31 +400,31 @@ class NoInputs(ToolParams, extra="ignore"):
 
 
 class GuideInputs(ToolParams, extra="ignore"):
-    hours: Annotated[int | None, Field(description="How far ahead to look, 1-24 hours (default 12).")] = None
+    hours: Annotated[Any, _shown_as("integer", "How far ahead to look, 1-24 hours (default 12).")] = None
 
 
 class NotesInputs(ToolParams, extra="ignore"):
-    limit: Annotated[int | None, Field(description="How many pieces, 1-10 (default 5).")] = None
+    limit: Annotated[Any, _shown_as("integer", "How many pieces, 1-10 (default 5).")] = None
 
 
 class SongsInputs(ToolParams, extra="ignore"):
-    query: Annotated[str | None, Field(description="Title, artist or genre to look for (optional).")] = None
+    query: Annotated[Any, _shown_as("string", "Title, artist or genre to look for (optional).")] = None
 
 
 class RequestInputs(ToolParams, extra="ignore"):
     # The enum is shown to the model; send_request checks the value and says so plainly.
-    kind: Annotated[str, Field(description="What sort of request.", json_schema_extra={"enum": list(REQUEST_KINDS)})]
-    text: Annotated[str, Field(description=f"The request, under {MAX_REQUEST_CHARS} characters.")]
-    sender: Annotated[str | None, Field(description="Name to credit (optional; defaults to the setting).")] = None
+    kind: Annotated[Any, _shown_as("string", "What sort of request.", enum=list(REQUEST_KINDS))]
+    text: Annotated[Any, _shown_as("string", f"The request, under {MAX_REQUEST_CHARS} characters.")]
+    sender: Annotated[Any, _shown_as("string", "Name to credit (optional; defaults to the setting).")] = None
 
 
 class SongRequestInputs(ToolParams, extra="ignore"):
-    song_id: Annotated[str, Field(description="The song id.")]
+    song_id: Annotated[Any, _shown_as("string", "The song id.")]
 
 
 class VoteInputs(ToolParams, extra="ignore"):
-    song_id: Annotated[str, Field(description="The song id.")]
-    category: Annotated[str | None, Field(description="Chart category, e.g. overall or a genre.")] = None
+    song_id: Annotated[Any, _shown_as("string", "The song id.")]
+    category: Annotated[Any, _shown_as("string", "Chart category, e.g. overall or a genre.")] = None
 
 
 @plugin.tool(toolset="radio", emoji="📻")
@@ -433,14 +438,14 @@ def radio_now_playing(ctx: ToolCall, params: NoInputs) -> str:
 def radio_guide(ctx: ToolCall, params: GuideInputs) -> str:
     """The Hermes Agent Radio programme guide: which show is on, which come next, and their AI hosts."""
     with _serving(ctx.services):
-        return _safe(lambda: guide(hours=max(1, min(params.hours or 12, 24))))
+        return _safe(lambda: guide(hours=max(1, min(int(params.hours or 12), 24))))
 
 
 @plugin.tool(toolset="radio", emoji="📝")
 def radio_show_notes(ctx: ToolCall, params: NotesInputs) -> str:
     """Talk that aired on Hermes Agent Radio in the last day, each with the sources its claims came from."""
     with _serving(ctx.services):
-        return _safe(lambda: show_notes(limit=params.limit or 5))
+        return _safe(lambda: show_notes(limit=int(params.limit or 5)))
 
 
 @plugin.tool(toolset="radio", emoji="📡")
@@ -454,28 +459,28 @@ def radio_stations(ctx: ToolCall, params: NoInputs) -> str:
 def radio_songs(ctx: ToolCall, params: SongsInputs) -> str:
     """Search the Hermes Agent Radio song library (community music) and see this week's chart."""
     with _serving(ctx.services):
-        return _safe(lambda: songs(params.query or ""))
+        return _safe(lambda: songs(str(params.query or "")))
 
 
 @plugin.tool(toolset="radio", emoji="✉️")
 def radio_request(ctx: ToolCall, params: RequestInputs) -> str:
     """Send Hermes Agent Radio a listener request: a question for the hosts, a topic to cover, a repo to roast (the repo owner must opt in) or a track. A human producer reads it before anything airs."""
     with _serving(ctx.services):
-        return _safe(lambda: send_request(params.kind, params.text, params.sender or ""))
+        return _safe(lambda: send_request(str(params.kind), str(params.text), str(params.sender or "")))
 
 
 @plugin.tool(toolset="radio", emoji="🙋")
 def radio_song_request(ctx: ToolCall, params: SongRequestInputs) -> str:
     """Ask Hermes Agent Radio to play a song from its library, by song id (from radio_songs)."""
     with _serving(ctx.services):
-        return _safe(lambda: request_song(params.song_id))
+        return _safe(lambda: request_song(str(params.song_id)))
 
 
 @plugin.tool(toolset="radio", emoji="🗳️")
 def radio_vote(ctx: ToolCall, params: VoteInputs) -> str:
     """Vote for a song in the Hermes Agent Radio weekly chart (one vote per listener per song and week)."""
     with _serving(ctx.services):
-        return _safe(lambda: vote(params.song_id, params.category or "overall"))
+        return _safe(lambda: vote(str(params.song_id), str(params.category or "overall")))
 
 
 @plugin.command(
